@@ -24,7 +24,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Unzip and Compile Game with Vite
+      - name: Unzip and Compile Game + Offline CSS
         run: |
           rm -rf temp_extract game_out www
           mkdir -p temp_extract game_out
@@ -33,32 +33,58 @@ jobs:
           INDEX_PATH=$(find temp_extract -name "index.html" | head -n 1)
           GAME_DIR=$(dirname "$INDEX_PATH")
           cd "$GAME_DIR"
-          if [ -f "package.json" ]; then
-            npm install --legacy-peer-deps
-            if grep -q '"build"' package.json; then
-              npm run build -- --base=./
-            else
-              npx vite build --base=./
-            fi
+
+          npm install --legacy-peer-deps
+          npm install -D tailwindcss@3
+
+          mkdir -p public
+          cat << 'EOF' > tailwind.config.js
+          module.exports = {
+            content: [
+              "./index.html",
+              "./*.{js,ts,jsx,tsx}",
+              "./src/**/*.{js,ts,jsx,tsx}",
+              "./components/**/*.{js,ts,jsx,tsx}",
+              "./design/**/*.{js,ts,jsx,tsx}",
+              "./util/**/*.{js,ts,jsx,tsx}"
+            ],
+            theme: { extend: {} },
+            plugins: [],
+          }
+          EOF
+
+          printf "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n" > tw-input.css
+          npx tailwindcss -c tailwind.config.js -i tw-input.css -o public/local-tailwind.css --minify
+
+          sed -i '/cdn.tailwindcss.com/d' index.html
+          sed -i 's|</head>|<link rel="stylesheet" href="./local-tailwind.css"><style>html,body,#root{width:100vw;height:100vh;margin:0;padding:0;overflow:hidden;background:#000;}canvas{display:block;width:100% !important;height:100% !important;}</style></head>|' index.html
+
+          if grep -q '"build"' package.json; then
+            npm run build -- --base=./
+          else
+            npx vite build --base=./
           fi
+
           if [ -d "dist" ]; then
             cp -r dist/* "$GITHUB_WORKSPACE/game_out/"
           elif [ -d "build" ]; then
             cp -r build/* "$GITHUB_WORKSPACE/game_out/"
           else
-            echo "ERROR: Build folder (dist/build) was not created!"
-            ls -la
+            echo "ERROR: Build folder was not created!"
             exit 1
           fi
           mv "$GITHUB_WORKSPACE/game_out" "$GITHUB_WORKSPACE/www"
 
-      - name: Install Capacitor and Lock Landscape
+      - name: Install Capacitor and Force Landscape
         run: |
           npm init -y
           npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2
           npx cap add android
           npx cap sync android
-          sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="landscape"/' android/app/src/main/AndroidManifest.xml
+
+          MAIN_ACT=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
+          sed -i 's/import com.getcapacitor.BridgeActivity;/import android.content.pm.ActivityInfo;\nimport android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;/' "$MAIN_ACT"
+          sed -i 's/public class MainActivity extends BridgeActivity {}/public class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(Bundle savedInstanceState) {\n    super.onCreate(savedInstanceState);\n    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);\n  }\n}/' "$MAIN_ACT"
 
       - name: Build Debug APK
         run: |
