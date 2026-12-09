@@ -24,32 +24,41 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Unzip and Build Game Web Files
+      - name: Unzip and Compile Game with Vite
         run: |
-          mkdir -p temp_extract www
-          ZIP_FILE=$(ls *.zip | head -n 1)
+          rm -rf temp_extract game_out www
+          mkdir -p temp_extract game_out
+          ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
           unzip -q "$ZIP_FILE" -d temp_extract
           INDEX_PATH=$(find temp_extract -name "index.html" | head -n 1)
           GAME_DIR=$(dirname "$INDEX_PATH")
           cd "$GAME_DIR"
-          if [ -f "package.json" ] && grep -q '"build"' package.json; then
-            npm install
-            npm run build
-            if [ -d "dist" ]; then
-              cp -r dist/* "$GITHUB_WORKSPACE/www/"
-            elif [ -d "build" ]; then
-              cp -r build/* "$GITHUB_WORKSPACE/www/"
+          if [ -f "package.json" ]; then
+            npm install --legacy-peer-deps
+            if grep -q '"build"' package.json; then
+              npm run build -- --base=./
+            else
+              npx vite build --base=./
             fi
-          else
-            cp -r ./* "$GITHUB_WORKSPACE/www/"
           fi
+          if [ -d "dist" ]; then
+            cp -r dist/* "$GITHUB_WORKSPACE/game_out/"
+          elif [ -d "build" ]; then
+            cp -r build/* "$GITHUB_WORKSPACE/game_out/"
+          else
+            echo "ERROR: Build folder (dist/build) was not created!"
+            ls -la
+            exit 1
+          fi
+          mv "$GITHUB_WORKSPACE/game_out" "$GITHUB_WORKSPACE/www"
 
-      - name: Install Capacitor and Build Android Project
+      - name: Install Capacitor and Lock Landscape
         run: |
           npm init -y
           npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2
           npx cap add android
           npx cap sync android
+          sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="landscape"/' android/app/src/main/AndroidManifest.xml
 
       - name: Build Debug APK
         run: |
