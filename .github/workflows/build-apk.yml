@@ -16,7 +16,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -24,7 +24,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Unzip and Compile Game + Offline CSS
+      - name: Unzip, Inspect, and Compile Game
         run: |
           rm -rf temp_extract game_out www
           mkdir -p temp_extract game_out
@@ -34,30 +34,58 @@ jobs:
           GAME_DIR=$(dirname "$INDEX_PATH")
           cd "$GAME_DIR"
 
+          echo "=== PROJECT FILES ==="
+          find . -maxdepth 4 -not -path '*/.*'
+
           npm install --legacy-peer-deps
           npm install -D tailwindcss@3
 
           mkdir -p public
-          cat << 'EOF' > tailwind.config.js
-          module.exports = {
-            content: [
-              "./index.html",
-              "./*.{js,ts,jsx,tsx}",
-              "./src/**/*.{js,ts,jsx,tsx}",
-              "./components/**/*.{js,ts,jsx,tsx}",
-              "./design/**/*.{js,ts,jsx,tsx}",
-              "./util/**/*.{js,ts,jsx,tsx}"
-            ],
-            theme: { extend: {} },
-            plugins: [],
-          }
-          EOF
-
-          printf "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n" > tw-input.css
+          python3 -c '
+          with open("tailwind.config.js", "w") as f:
+              f.write("""module.exports = {
+                content: ["./index.html", "./**/*.{js,ts,jsx,tsx}", "!./node_modules/**"],
+                theme: { extend: {} },
+                plugins: [],
+              }""")
+          with open("tw-input.css", "w") as f:
+              f.write("@tailwind base;\n@tailwind components;\n@tailwind utilities;\n")
+          '
           npx tailwindcss -c tailwind.config.js -i tw-input.css -o public/local-tailwind.css --minify
 
-          sed -i '/cdn.tailwindcss.com/d' index.html
-          sed -i 's|</head>|<link rel="stylesheet" href="./local-tailwind.css"><style>html,body,#root{width:100vw;height:100vh;margin:0;padding:0;overflow:hidden;background:#000;}canvas{display:block;width:100% !important;height:100% !important;}</style></head>|' index.html
+          python3 -c '
+          import re
+          with open("index.html", "r") as f:
+              html = f.read()
+          html = re.sub(r"<script[^>]*tailwindcss[^>]*></script>", "", html)
+          inject = """<link rel="stylesheet" href="./local-tailwind.css">
+          <style>
+            html, body, #root { width: 100vw; height: 100vh; margin: 0; padding: 0; overflow: hidden; background: #000; }
+            canvas { display: block; }
+          </style>
+          <script>
+            function showErr(msg) {
+              var box = document.getElementById("dbg-box");
+              if (!box) {
+                box = document.createElement("div");
+                box.id = "dbg-box";
+                box.style = "position:fixed;top:0;left:0;right:0;max-height:35vh;overflow:auto;z-index:99999;background:rgba(160,0,0,0.92);color:#fff;font:11px monospace;padding:6px;pointer-events:none;";
+                document.documentElement.appendChild(box);
+              }
+              var line = document.createElement("div");
+              line.textContent = msg;
+              box.appendChild(line);
+            }
+            window.addEventListener("error", function(e) { showErr("ERR: " + (e.message || (e.target && (e.target.src || e.target.href)))); }, true);
+            window.addEventListener("unhandledrejection", function(e) { showErr("REJ: " + (e.reason && (e.reason.message || e.reason))); });
+            var origErr = console.error;
+            console.error = function() { showErr("LOG: " + Array.from(arguments).join(" ")); origErr.apply(console, arguments); };
+          </script>
+          </head>"""
+          html = html.replace("</head>", inject)
+          with open("index.html", "w") as f:
+              f.write(html)
+          '
 
           if grep -q '"build"' package.json; then
             npm run build -- --base=./
@@ -70,21 +98,47 @@ jobs:
           elif [ -d "build" ]; then
             cp -r build/* "$GITHUB_WORKSPACE/game_out/"
           else
-            echo "ERROR: Build folder was not created!"
+            echo "ERROR: No dist or build folder found!"
             exit 1
           fi
           mv "$GITHUB_WORKSPACE/game_out" "$GITHUB_WORKSPACE/www"
 
-      - name: Install Capacitor and Force Landscape
+      - name: Install Capacitor, Landscape, and Fullscreen
         run: |
           npm init -y
           npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2
           npx cap add android
           npx cap sync android
 
-          MAIN_ACT=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
-          sed -i 's/import com.getcapacitor.BridgeActivity;/import android.content.pm.ActivityInfo;\nimport android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;/' "$MAIN_ACT"
-          sed -i 's/public class MainActivity extends BridgeActivity {}/public class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(Bundle savedInstanceState) {\n    super.onCreate(savedInstanceState);\n    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);\n  }\n}/' "$MAIN_ACT"
+          python3 -c '
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r") as f:
+              xml = f.read()
+          xml = xml.replace("android:name=\".MainActivity\"", "android:name=\".MainActivity\" android:screenOrientation=\"landscape\"")
+          with open(path, "w") as f:
+              f.write(xml)
+          '
+
+          python3 -c '
+          import glob
+          act = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)[0]
+          with open(act, "w") as f:
+              f.write("""package com.aayukun.playgroundgame;
+          import android.os.Bundle;
+          import android.view.View;
+          import com.getcapacitor.BridgeActivity;
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_FULLSCREEN |
+                      View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                  );
+              }
+          }""")
+          '
 
       - name: Build Debug APK
         run: |
