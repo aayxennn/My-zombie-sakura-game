@@ -1,0 +1,6 @@
+{
+  "appId": "com.aayukun.playgroundgame",
+  "appName": "My Game",
+  "webDir": "www",
+  "bundledWebRuntime": false
+}
