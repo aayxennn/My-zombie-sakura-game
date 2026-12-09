@@ -1,0 +1,64 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Unzip and Build Game Web Files
+        run: |
+          mkdir -p temp_extract www
+          ZIP_FILE=$(ls *.zip | head -n 1)
+          unzip -q "$ZIP_FILE" -d temp_extract
+          INDEX_PATH=$(find temp_extract -name "index.html" | head -n 1)
+          GAME_DIR=$(dirname "$INDEX_PATH")
+          cd "$GAME_DIR"
+          if [ -f "package.json" ] && grep -q '"build"' package.json; then
+            npm install
+            npm run build
+            if [ -d "dist" ]; then
+              cp -r dist/* "$GITHUB_WORKSPACE/www/"
+            elif [ -d "build" ]; then
+              cp -r build/* "$GITHUB_WORKSPACE/www/"
+            fi
+          else
+            cp -r ./* "$GITHUB_WORKSPACE/www/"
+          fi
+
+      - name: Install Capacitor and Build Android Project
+        run: |
+          npm init -y
+          npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2
+          npx cap add android
+          npx cap sync android
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyGame-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
